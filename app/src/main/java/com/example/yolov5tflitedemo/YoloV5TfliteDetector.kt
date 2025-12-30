@@ -20,6 +20,13 @@ data class Detection(
     val label: String
 )
 
+data class Perf(
+    val preMs: Long,
+    val runMs: Long,
+    val postMs: Long,
+    val totalMs: Long
+)
+
 class YoloV5TfliteDetector(
     private val context: Context,
     modelAssetName: String,
@@ -28,19 +35,26 @@ class YoloV5TfliteDetector(
 
     companion object {
         private const val IN_SIZE = 640
-        private const val OUTPUT_BOXES = 25200
         private const val NC = 6
-        private const val OUTPUT_DIM = 5 + NC // xywh + obj + classes
         private val LABELS = listOf("apple", "orange", "peach", "banana", "mango", "lemon")
+        private const val NMS_TOPK = 300
     }
 
     private val gpuDelegate: GpuDelegate? = if (useGpu) runCatching { GpuDelegate() }.getOrNull() else null
     private val interpreter: Interpreter
+    private val inputBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(1 * IN_SIZE * IN_SIZE * 3 * 4).order(ByteOrder.nativeOrder())
+    private val pixels: IntArray = IntArray(IN_SIZE * IN_SIZE)
+    private val outputBoxes: Int
+    private val outputDim: Int
+    private val outputBuffer: ByteBuffer
+    private val outputFlat: FloatArray
 
     init {
         val model = Assets.readBytes(context, modelAssetName)
         val opts = Interpreter.Options().apply {
             setNumThreads(4)
+            setUseXNNPACK(true)
             gpuDelegate?.let { addDelegate(it) }
         }
         val modelBuffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
@@ -48,47 +62,75 @@ class YoloV5TfliteDetector(
         modelBuffer.rewind()
         interpreter = Interpreter(modelBuffer, opts)
 
+        val outShape = interpreter.getOutputTensor(0).shape()
+        require(outShape.size == 3) { "Unexpected output shape: ${outShape.contentToString()}" }
+        outputBoxes = outShape[1]
+        outputDim = outShape[2]
+        require(outputDim >= 6) { "Unexpected output dim: $outputDim" }
+        outputBuffer = ByteBuffer.allocateDirect(outputBoxes * outputDim * 4).order(ByteOrder.nativeOrder())
+        outputFlat = FloatArray(outputBoxes * outputDim)
+
         // Sanity log (optional)
         // println("input=" + interpreter.getInputTensor(0).shape().contentToString())
         // println("output=" + interpreter.getOutputTensor(0).shape().contentToString())
     }
 
-    fun detect(src: Bitmap, confTh: Float = 0.25f, iouTh: Float = 0.45f): List<Detection> {
+    fun detect(src: Bitmap, confTh: Float = 0.25f, iouTh: Float = 0.45f): Pair<List<Detection>, Perf> {
+        val tAll0 = SystemClock.uptimeMillis()
         val origW = src.width
         val origH = src.height
 
+        val t0 = SystemClock.uptimeMillis()
         // 1) preprocess: resize to 640x640, NHWC float32
-        val input = bitmapToNHWCFloatBuffer(src, IN_SIZE)
+        val input = bitmapToNHWCFloatBufferReuse(src, IN_SIZE)
+        val t1 = SystemClock.uptimeMillis()
 
-        // 2) output buffer: [1,25200,11]
-        val output = Array(1) { Array(OUTPUT_BOXES) { FloatArray(OUTPUT_DIM) } }
-
+        // 2) output buffer: direct ByteBuffer matching tensor shape
         // 3) run
-        interpreter.run(input, output)
+        val t2 = SystemClock.uptimeMillis()
+        outputBuffer.rewind()
+        interpreter.run(input, outputBuffer)
+        outputBuffer.rewind()
+        outputBuffer.asFloatBuffer().get(outputFlat)
+        val t3 = SystemClock.uptimeMillis()
 
         // 4) decode
-        val dets640 = decode(output, confTh, iouTh)
+        val dets640 = decodeFlat(outputFlat, confTh, iouTh)
+        val t4 = SystemClock.uptimeMillis()
 
         // 5) scale back to original (since we did direct resize)
         val sx = origW.toFloat() / IN_SIZE
         val sy = origH.toFloat() / IN_SIZE
-        return dets640.map { d ->
+        val wMax = origW.toFloat() - 1f
+        val hMax = origH.toFloat() - 1f
+        fun clamp(v: Float, lo: Float, hi: Float) = max(lo, min(v, hi))
+
+        val out = dets640.map { d ->
             d.copy(
-                x1 = d.x1 * sx, x2 = d.x2 * sx,
-                y1 = d.y1 * sy, y2 = d.y2 * sy
+                x1 = clamp(d.x1 * sx, 0f, wMax),
+                y1 = clamp(d.y1 * sy, 0f, hMax),
+                x2 = clamp(d.x2 * sx, 0f, wMax),
+                y2 = clamp(d.y2 * sy, 0f, hMax)
             )
         }.sortedByDescending { it.score }
+
+        val tAll1 = SystemClock.uptimeMillis()
+        val perf = Perf(
+            preMs = (t1 - t0),
+            runMs = (t3 - t2),
+            postMs = (tAll1 - t3),
+            totalMs = (tAll1 - tAll0)
+        )
+        return out to perf
     }
 
     /**
      * Create a direct ByteBuffer input (NHWC float32).
      * NOTE: The exported model expects input shape (1,640,640,3).
      */
-    private fun bitmapToNHWCFloatBuffer(src: Bitmap, size: Int): ByteBuffer {
+    private fun bitmapToNHWCFloatBufferReuse(src: Bitmap, size: Int): ByteBuffer {
         val bmp = Bitmap.createScaledBitmap(src, size, size, true)
-        val buffer = ByteBuffer.allocateDirect(1 * size * size * 3 * 4).order(ByteOrder.nativeOrder())
-
-        val pixels = IntArray(size * size)
+        inputBuffer.rewind()
         bmp.getPixels(pixels, 0, size, 0, 0, size, size)
 
         var idx = 0
@@ -98,39 +140,40 @@ class YoloV5TfliteDetector(
                 val r = ((p shr 16) and 0xFF) / 255f
                 val g = ((p shr 8) and 0xFF) / 255f
                 val b = (p and 0xFF) / 255f
-                buffer.putFloat(r)
-                buffer.putFloat(g)
-                buffer.putFloat(b)
+                inputBuffer.putFloat(r)
+                inputBuffer.putFloat(g)
+                inputBuffer.putFloat(b)
             }
         }
-        buffer.rewind()
-        return buffer
+        inputBuffer.rewind()
+        return inputBuffer
     }
 
-    private fun decode(
-        output: Array<Array<FloatArray>>,
+    private fun decodeFlat(
+        out: FloatArray,
         confTh: Float,
         iouTh: Float
     ): List<Detection> {
         val cand = ArrayList<Detection>(200)
+        val classCount = max(0, outputDim - 5).coerceAtMost(NC)
 
-        for (i in 0 until OUTPUT_BOXES) {
-            val row = output[0][i]
-            val rawX = row[0]
-            val rawY = row[1]
-            val rawW = row[2]
-            val rawH = row[3]
+        for (i in 0 until outputBoxes) {
+            val base = i * outputDim
+            val rawX = out[base + 0]
+            val rawY = out[base + 1]
+            val rawW = out[base + 2]
+            val rawH = out[base + 3]
             val isNormalized = rawW <= 1.5f && rawH <= 1.5f && rawX <= 1.5f && rawY <= 1.5f
             val x = if (isNormalized) rawX * IN_SIZE else rawX
             val y = if (isNormalized) rawY * IN_SIZE else rawY
             val w = if (isNormalized) rawW * IN_SIZE else rawW
             val h = if (isNormalized) rawH * IN_SIZE else rawH
-            val obj = row[4]
+            val obj = out[base + 4]
 
             var bestC = 0
-            var bestP = row[5]
-            for (c in 1 until NC) {
-                val p = row[5 + c]
+            var bestP = out[base + 5]
+            for (c in 1 until classCount) {
+                val p = out[base + 5 + c]
                 if (p > bestP) { bestP = p; bestC = c }
             }
 
@@ -151,7 +194,10 @@ class YoloV5TfliteDetector(
                 )
             )
         }
-        return nms(cand, iouTh)
+        val top = cand.sortedByDescending { it.score }.let { list ->
+            if (list.size > NMS_TOPK) list.subList(0, NMS_TOPK) else list
+        }
+        return nmsAlreadySorted(top, iouTh)
     }
 
     private fun iou(a: Detection, b: Detection): Float {
@@ -167,8 +213,8 @@ class YoloV5TfliteDetector(
         return inter / (areaA + areaB - inter + 1e-6f)
     }
 
-    private fun nms(dets: List<Detection>, iouTh: Float): List<Detection> {
-        val sorted = dets.sortedByDescending { it.score }.toMutableList()
+    private fun nmsAlreadySorted(detsSorted: List<Detection>, iouTh: Float): List<Detection> {
+        val sorted = detsSorted.toMutableList()
         val out = mutableListOf<Detection>()
         while (sorted.isNotEmpty()) {
             val best = sorted.removeAt(0)

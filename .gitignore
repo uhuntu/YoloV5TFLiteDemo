@@ -4,3 +4,5 @@
 app/build/
 build/
 local.properties
+app/src/main/assets/best_repacked-fp16.tflite
+app/src/main/assets/test_banana.jpg
