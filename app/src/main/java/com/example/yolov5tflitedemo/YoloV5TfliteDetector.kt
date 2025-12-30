@@ -116,10 +116,15 @@ class YoloV5TfliteDetector(
 
         for (i in 0 until OUTPUT_BOXES) {
             val row = output[0][i]
-            val x = row[0]
-            val y = row[1]
-            val w = row[2]
-            val h = row[3]
+            val rawX = row[0]
+            val rawY = row[1]
+            val rawW = row[2]
+            val rawH = row[3]
+            val isNormalized = rawW <= 1.5f && rawH <= 1.5f && rawX <= 1.5f && rawY <= 1.5f
+            val x = if (isNormalized) rawX * IN_SIZE else rawX
+            val y = if (isNormalized) rawY * IN_SIZE else rawY
+            val w = if (isNormalized) rawW * IN_SIZE else rawW
+            val h = if (isNormalized) rawH * IN_SIZE else rawH
             val obj = row[4]
 
             var bestC = 0

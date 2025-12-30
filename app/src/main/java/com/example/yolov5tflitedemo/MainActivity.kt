@@ -57,7 +57,7 @@ class MainActivity : AppCompatActivity() {
             appendLog("Detections: ${dets.size}\n")
 
             dets.take(10).forEach { d ->
-                appendLog("${d.label} score=${"%.3f".format(d.score)} box=(${d.x1.toInt()},${d.y1.toInt()})-(${d.x2.toInt()},${d.y2.toInt()})")
+                appendLog("${d.label} score=${"%.3f".format(d.score)} box=(${String.format("%.3f", d.x1)},${String.format("%.3f", d.y1)})-(${String.format("%.3f", d.x2)},${String.format("%.3f", d.y2)})")
             }
 
             val drawn = drawDetections(bmp, dets)
