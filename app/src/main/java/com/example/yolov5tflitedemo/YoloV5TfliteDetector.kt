@@ -3,10 +3,12 @@ package com.example.yolov5tflitedemo
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.Log
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 import kotlin.math.max
 import kotlin.math.min
 
@@ -34,6 +36,7 @@ class YoloV5TfliteDetector(
 ) : AutoCloseable {
 
     companion object {
+        private const val TAG = "YoloV5TfliteDetector"
         private const val NC = 6
         private val LABELS = listOf("apple", "orange", "peach", "banana", "mango", "lemon")
         private const val NMS_TOPK = 300
@@ -60,6 +63,9 @@ class YoloV5TfliteDetector(
         modelBuffer.put(model)
         modelBuffer.rewind()
         interpreter = Interpreter(modelBuffer, opts)
+
+        Log.i(TAG, "loadModel>>Model input tensor shape: " + Arrays.toString(interpreter.getInputTensor(0).shape()))
+        Log.i(TAG, "loadModel>>Model output tensor shape: " + Arrays.toString(interpreter.getOutputTensor(0).shape()))
 
         val inShape = interpreter.getInputTensor(0).shape()
         require(inShape.size == 4) { "Unexpected input shape: ${inShape.contentToString()}" }
