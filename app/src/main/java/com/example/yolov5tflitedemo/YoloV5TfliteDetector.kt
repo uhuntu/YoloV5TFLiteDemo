@@ -43,7 +43,10 @@ class YoloV5TfliteDetector(
             setNumThreads(4)
             gpuDelegate?.let { addDelegate(it) }
         }
-        interpreter = Interpreter(model, opts)
+        val modelBuffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
+        modelBuffer.put(model)
+        modelBuffer.rewind()
+        interpreter = Interpreter(modelBuffer, opts)
 
         // Sanity log (optional)
         // println("input=" + interpreter.getInputTensor(0).shape().contentToString())
