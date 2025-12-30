@@ -48,12 +48,13 @@ class MainActivity : AppCompatActivity() {
                 useGpu = useGpu
             )
 
-            val t0 = SystemClock.uptimeMillis()
-            val dets = detector.detect(bmp)
-            val t1 = SystemClock.uptimeMillis()
+            val (dets, perf) = detector.detect(bmp)
 
             appendLog("Mode: " + (if (useGpu) "GPU" else "CPU"))
-            appendLog("Inference: ${t1 - t0} ms")
+            appendLog("Preprocess: ${perf.preMs} ms")
+            appendLog("TFLite run: ${perf.runMs} ms")
+            appendLog("Postprocess: ${perf.postMs} ms")
+            appendLog("Total: ${perf.totalMs} ms")
             appendLog("Detections: ${dets.size}\n")
 
             dets.take(10).forEach { d ->
