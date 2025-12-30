@@ -34,7 +34,6 @@ class YoloV5TfliteDetector(
 ) : AutoCloseable {
 
     companion object {
-        private const val IN_SIZE = 640
         private const val NC = 6
         private val LABELS = listOf("apple", "orange", "peach", "banana", "mango", "lemon")
         private const val NMS_TOPK = 300
@@ -42,9 +41,9 @@ class YoloV5TfliteDetector(
 
     private val gpuDelegate: GpuDelegate? = if (useGpu) runCatching { GpuDelegate() }.getOrNull() else null
     private val interpreter: Interpreter
-    private val inputBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(1 * IN_SIZE * IN_SIZE * 3 * 4).order(ByteOrder.nativeOrder())
-    private val pixels: IntArray = IntArray(IN_SIZE * IN_SIZE)
+    private val inputSize: Int
+    private val inputBuffer: ByteBuffer
+    private val pixels: IntArray
     private val outputBoxes: Int
     private val outputDim: Int
     private val outputBuffer: ByteBuffer
@@ -61,6 +60,14 @@ class YoloV5TfliteDetector(
         modelBuffer.put(model)
         modelBuffer.rewind()
         interpreter = Interpreter(modelBuffer, opts)
+
+        val inShape = interpreter.getInputTensor(0).shape()
+        require(inShape.size == 4) { "Unexpected input shape: ${inShape.contentToString()}" }
+        require(inShape[1] == inShape[2]) { "Non-square input: ${inShape.contentToString()}" }
+        inputSize = inShape[1]
+        inputBuffer = ByteBuffer.allocateDirect(1 * inputSize * inputSize * 3 * 4)
+            .order(ByteOrder.nativeOrder())
+        pixels = IntArray(inputSize * inputSize)
 
         val outShape = interpreter.getOutputTensor(0).shape()
         require(outShape.size == 3) { "Unexpected output shape: ${outShape.contentToString()}" }
@@ -81,8 +88,8 @@ class YoloV5TfliteDetector(
         val origH = src.height
 
         val t0 = SystemClock.uptimeMillis()
-        // 1) preprocess: resize to 640x640, NHWC float32
-        val input = bitmapToNHWCFloatBufferReuse(src, IN_SIZE)
+        // 1) preprocess: resize to model input, NHWC float32
+        val input = bitmapToNHWCFloatBufferReuse(src, inputSize)
         val t1 = SystemClock.uptimeMillis()
 
         // 2) output buffer: direct ByteBuffer matching tensor shape
@@ -99,8 +106,8 @@ class YoloV5TfliteDetector(
         val t4 = SystemClock.uptimeMillis()
 
         // 5) scale back to original (since we did direct resize)
-        val sx = origW.toFloat() / IN_SIZE
-        val sy = origH.toFloat() / IN_SIZE
+        val sx = origW.toFloat() / inputSize
+        val sy = origH.toFloat() / inputSize
         val wMax = origW.toFloat() - 1f
         val hMax = origH.toFloat() - 1f
         fun clamp(v: Float, lo: Float, hi: Float) = max(lo, min(v, hi))
@@ -126,7 +133,7 @@ class YoloV5TfliteDetector(
 
     /**
      * Create a direct ByteBuffer input (NHWC float32).
-     * NOTE: The exported model expects input shape (1,640,640,3).
+     * NOTE: The exported model expects input shape (1, inputSize, inputSize, 3).
      */
     private fun bitmapToNHWCFloatBufferReuse(src: Bitmap, size: Int): ByteBuffer {
         val bmp = Bitmap.createScaledBitmap(src, size, size, true)
@@ -164,10 +171,10 @@ class YoloV5TfliteDetector(
             val rawW = out[base + 2]
             val rawH = out[base + 3]
             val isNormalized = rawW <= 1.5f && rawH <= 1.5f && rawX <= 1.5f && rawY <= 1.5f
-            val x = if (isNormalized) rawX * IN_SIZE else rawX
-            val y = if (isNormalized) rawY * IN_SIZE else rawY
-            val w = if (isNormalized) rawW * IN_SIZE else rawW
-            val h = if (isNormalized) rawH * IN_SIZE else rawH
+            val x = if (isNormalized) rawX * inputSize else rawX
+            val y = if (isNormalized) rawY * inputSize else rawY
+            val w = if (isNormalized) rawW * inputSize else rawW
+            val h = if (isNormalized) rawH * inputSize else rawH
             val obj = out[base + 4]
 
             var bestC = 0

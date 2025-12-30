@@ -10,7 +10,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var vb: ActivityMainBinding
 
-    private val modelName = "best_repacked-fp16.tflite"
+    private val modelName = "best_compat-fp16.tflite"
     private val testImageName = "test_banana.jpg"
 
     override fun onCreate(savedInstanceState: Bundle?) {
